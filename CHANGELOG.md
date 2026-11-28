@@ -9,6 +9,23 @@ All notable changes to ViewSpec are documented in this file. The format follows
 
 ### Security
 
+- In the browser bridge experiment, speculation rules can no longer make the browser fetch what the
+  policy refuses. A page could add `<script type="speculationrules">` (in its HTML or from a
+  script) or send a `Speculation-Rules` header, and Chromium's prefetch service fetched each listed
+  URL itself, outside the request handler and DevTools interception: a GET marked
+  `--mutation-url`, a `--deny-url` address and an unclassified read all reached the server, and
+  the journal recorded none of them. No Chromium switch turns this off, and a CSP that allows
+  inline scripts allows inline rules. The bridge now runs Chrome (new headless) instead of the
+  headless shell, from a fresh profile with "Preload pages" off, so Chromium refuses every
+  speculative prefetch before contact. It also removes the `Speculation-Rules` header from the
+  documents it checks. Chrome's own services that the headless shell lacks (Google sign-in, push
+  messaging check-in, network time, AI-mode eligibility, secure-DNS probes) are turned off, and a
+  net log test checks that in an open session the browser requests nothing the page did not ask
+  for. The settings live in `chrome_launch.js` with a copy of Playwright 1.60.0's
+  `--disable-features` list; the bridge refuses to start with another Playwright version, and a
+  test fails if the copy differs from what Playwright passes. CI checks that the full Chromium
+  build is installed. A bridge session takes about 0.5 s longer to open its first page (805 ms
+  against 305 ms, median of six on an Apple-silicon Mac).
 - In the browser bridge experiment, write blocking and the origin allowlist now cover the tabs a
   page opens. Both were set on the page alone, and a new tab is another page: a form with
   `target="_blank"` that posts was sent to the server with `block_writes` on, a script in a new tab

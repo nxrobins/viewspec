@@ -48,6 +48,7 @@ const dns = require("dns").promises;
 const fs = require("fs");
 const http = require("http");
 const net = require("net");
+const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const { RequestActivity } = require("./readiness");
@@ -55,15 +56,16 @@ const { execSync } = require("child_process");
 
 // MCP hosts often start servers with a small environment (no NODE_PATH), so look for Playwright
 // next to this file, then on NODE_PATH, then in npm's global folder.
+// The version goes with it: the Chrome settings hold for one version (see chrome_launch.js).
 function loadPlaywright() {
   try {
-    return require("playwright");
+    return { ...require("playwright"), version: require("playwright/package.json").version };
   } catch (error) {
     // Not installed locally or on NODE_PATH.
   }
   try {
     const root = execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return require(path.join(root, "playwright"));
+    return { ...require(path.join(root, "playwright")), version: require(path.join(root, "playwright", "package.json")).version };
   } catch (error) {
     process.stderr.write(
       "Playwright for Node was not found. Run `npm install playwright` in " +
@@ -73,7 +75,8 @@ function loadPlaywright() {
   }
 }
 
-const { chromium } = loadPlaywright();
+const { chromium, version: playwrightVersion } = loadPlaywright();
+const { chromeOptions, seedProfile } = require("./chrome_launch");
 
 const LIBRARY = ["editor_inpage.js", "lift_inpage.js"].map(file => fs.readFileSync(path.join(__dirname, file), "utf8")).join("\n");
 const INTERACTIVE_SELECTOR = [
@@ -436,7 +439,8 @@ async function installResponsePolicy(target) {
           responseCode: event.responseStatusCode,
           responsePhrase: event.responseStatusText,
           responseHeaders: [
-            ...headers.filter((header) => !["content-encoding", "content-length", "transfer-encoding"].includes(header.name.toLowerCase())),
+            // Speculation rules cannot prefetch (see launch); the header would still fetch its rules.
+            ...headers.filter((header) => !["content-encoding", "content-length", "transfer-encoding", "speculation-rules"].includes(header.name.toLowerCase())),
             { name: "Content-Security-Policy", value: `worker-src 'none'; object-src 'none'; frame-src ${originOf(event.request.url)}` },
           ],
           body: Buffer.concat(chunks).toString("base64"),
@@ -462,17 +466,30 @@ async function ensureLibrary() {
   await page.evaluate(LIBRARY);
 }
 
+// The browser's profile: a new folder for each bridge, with the settings of chrome_launch.js (among
+// them "Preload pages" off, which keeps speculation rules from fetching what the policy refuses).
+let profileDir = null;
+process.on("exit", () => {
+  if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+});
+
 async function launch() {
   // With a policy, the browser has one way out: the gate. "<-loopback>" sends requests to this
   // computer through it too; Chromium would otherwise let those go round a proxy.
   if (!gate) throw new Error("boundary: the network gate must start before Chromium");
-  const options = {
+  const options = chromeOptions({
     proxy: { server: `http://127.0.0.1:${gate.port}`, bypass: "<-loopback>" },
     // WebRTC and QUIC send packets that are not requests and would not pass the gate.
     args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"],
-  };
+  }, playwrightVersion);
+  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "viewspec-bridge-profile-"));
+  seedProfile(profileDir);
   try {
-    return await chromium.launch(options);
+    // The profile's own context only carries the settings. Each page still gets a context of its
+    // own from browser.newPage, and those contexts read the settings from this profile.
+    const context = await chromium.launchPersistentContext(profileDir, options);
+    for (const idle of context.pages()) await idle.close();
+    return context.browser();
   } catch (error) {
     throw new Error(
       "Chromium did not start. Set PLAYWRIGHT_BROWSERS_PATH to the folder with Playwright's browsers, " +

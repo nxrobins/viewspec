@@ -7,6 +7,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import ssl
 import subprocess
 import threading
@@ -25,6 +26,11 @@ pytestmark = [
         os.environ.get("VIEWSPEC_RUN_BROWSER_BRIDGE_E2E") != "1", reason="opt-in browser integration checks"
     ),
 ]
+
+# A GET the policy counts as a write, an address it denies, and a read it has not classified.
+SPECULATION_RULES = json.dumps(
+    {"prefetch": [{"urls": ["/delete-account?confirm=1", "/denied-page", "/unclassified"], "eagerness": "immediate"}]}
+)
 
 
 @pytest.fixture
@@ -60,6 +66,12 @@ def network_site() -> Iterator[tuple[str, list[str]]]:
                 self.end_headers()
                 self.wfile.write(b"data: hello\n\n")
                 return
+            if route == "/rules.json":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/speculationrules+json")
+                self.end_headers()
+                self.wfile.write(SPECULATION_RULES.encode())
+                return
             scripts = {
                 "/reads": "fetch('/hop1').catch(()=>{})",
                 "/classified": "fetch('/unknown-hop').catch(()=>{})",
@@ -81,13 +93,21 @@ def network_site() -> Iterator[tuple[str, list[str]]]:
                 "/frame-srcdoc": "const f=document.createElement('iframe');f.onload=()=>{const b=f.contentDocument.querySelector('button');if(b)document.querySelector('h1').textContent=b.textContent};f.srcdoc='<button>Srcdoc ready</button>';document.body.append(f)",
                 "/frame-schemes": "const a=document.createElement('iframe');a.src='data:text/html,Data%20frame';document.body.append(a);const b=document.createElement('iframe');b.src=URL.createObjectURL(new Blob(['Blob frame'],{type:'text/html'}));document.body.append(b)",
                 "/popup": "window.open('/read')",
+                "/speculate-dynamic": "const s=document.createElement('script');s.type='speculationrules';"
+                f"s.textContent={json.dumps(SPECULATION_RULES)};document.head.append(s)",
             }
+            markup = {"/speculate-static": f'<script type="speculationrules">{SPECULATION_RULES}</script>'}
             self.send_response(404 if route == "/workers404" else 200)
             self.send_header("Content-Type", "text/html")
+            if route == "/speculate-header":
+                self.send_header("Speculation-Rules", '"/rules.json"')
             self.end_headers()
             self.wfile.write(
                 (
-                    "<!doctype html><h1>Network policy fixture</h1><script>" + scripts.get(route, "") + "</script>"
+                    "<!doctype html><h1>Network policy fixture</h1><script>"
+                    + scripts.get(route, "")
+                    + "</script>"
+                    + markup.get(route, "")
                 ).encode()
             )
 
@@ -198,6 +218,108 @@ def test_unsupported_execution_channels_fail_closed(
     base, received = network_site
     _open(base + path, _build(allow_origin=[base], allow_read=[base + "/*"]))
     assert all(absent not in entry for entry in received)
+
+
+@pytest.mark.parametrize("path", ["/speculate-dynamic", "/speculate-static", "/speculate-header"])
+def test_speculation_rules_cannot_prefetch_what_the_policy_refuses(
+    network_site: tuple[str, list[str]], path: str
+) -> None:
+    # Chromium's prefetch service loads speculation-rules URLs itself. Neither the request handler
+    # nor DevTools interception is handed those requests, so neither can refuse or record them.
+    base, received = network_site
+    boundary = _build(
+        allow_origin=[base],
+        read_policy="explicit",
+        allow_read=[base + path, base + "/rules.json"],
+        mutation_url=[base + "/delete-account*"],
+        deny_url=[base + "/denied-page"],
+    )
+    replies = _run(
+        [
+            {"id": 1, "cmd": "open", "url": base + path, "policy": boundary.browser_config()},
+            # An immediate prefetch goes out within milliseconds of the rules; keep the page open.
+            {"id": 2, "cmd": "wait_change", "timeout_ms": 1500},
+            {"id": 3, "cmd": "close"},
+        ]
+    )
+    assert all(reply["ok"] for reply in replies), replies
+    for destination in ["/delete-account", "/denied-page", "/unclassified", "/rules.json"]:
+        assert all(f" {destination}" not in entry for entry in received), received
+
+
+def test_chrome_keeps_every_feature_playwright_turns_off(tmp_path: Path) -> None:
+    # Chromium keeps only the last --disable-features, so chrome_launch.js replaces Playwright's
+    # with a copy plus its own entries. A Playwright upgrade that changes the list must fail here.
+    script = """
+const {chromium} = require("playwright");
+const launch = require("./chrome_launch.js");
+const version = require("playwright/package.json").version;
+(async () => {
+  console.error("@@ playwright");
+  await (await chromium.launch({channel: "chromium"})).close();
+  console.error("@@ bridge");
+  const options = launch.chromeOptions({args: []}, version);
+  await (await chromium.launchPersistentContext(process.argv[1], options)).close();
+  let refused = null;
+  try { launch.chromeOptions({}, "0.0.0"); } catch (error) { refused = error.message; }
+  console.log(JSON.stringify({version, refused, ...launch}));
+})();
+"""
+    result = subprocess.run(
+        ["node", "-e", script, str(tmp_path / "profile")],
+        cwd=PROBE,
+        env={**os.environ, "DEBUG": "pw:browser"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    settings = json.loads(result.stdout)
+    _, playwright, bridge = result.stderr.split("@@ ")
+    defaults = re.findall(r"<launching> .* --disable-features=(\S+)", playwright)
+    assert settings["version"] == settings["PLAYWRIGHT_VERSION"]
+    # Any other version is refused before launch, so the copy cannot go stale unnoticed.
+    assert settings["refused"].startswith("boundary: the bridge's Chrome settings were taken from Playwright")
+    assert defaults == [",".join(settings["PLAYWRIGHT_DISABLED_FEATURES"])]
+    launched = re.findall(r"--disable-features=(\S+)", re.search(r"<launching> .*", bridge).group())
+    assert launched == [",".join(settings["PLAYWRIGHT_DISABLED_FEATURES"] + settings["BRIDGE_DISABLED_FEATURES"])]
+    assert "ThirdPartyStoragePartitioning" in launched[0].split(",")
+
+
+def test_chrome_requests_nothing_of_its_own_in_an_open_session(
+    network_site: tuple[str, list[str]], tmp_path: Path
+) -> None:
+    # In an open session the gate passes every public address, so Chrome's own services (sign-in,
+    # push messaging, network time, AI mode, secure DNS) would reach their servers. A net log of the
+    # bridge's browser shows every request it began. Each service starts within 5 seconds of launch.
+    base, _ = network_site
+    netlog = tmp_path / "netlog.json"
+    preload = tmp_path / "net-log.cjs"
+    preload.write_text(
+        f"const {{chromium}} = require({json.dumps(str(PROBE / 'node_modules' / 'playwright'))});\n"
+        "const persistent = chromium.launchPersistentContext.bind(chromium);\n"
+        "chromium.launchPersistentContext = (dir, options) => persistent(dir, {...options,args:"
+        f"[...(options.args||[]),{json.dumps('--log-net-log=' + str(netlog))}]}});\n",
+        encoding="utf-8",
+    )
+    replies = _run(
+        [
+            # Open: no origin list. The gate refuses the loopback page itself, which is all this needs.
+            {"id": 1, "cmd": "open", "url": base + "/read", "policy": _build().browser_config()},
+            {"id": 2, "cmd": "wait_change", "timeout_ms": 8000},
+            {"id": 3, "cmd": "writes"},
+            {"id": 4, "cmd": "close"},
+        ],
+        node_args=("--require", str(preload)),
+    )
+    assert all(reply["ok"] for reply in replies), replies
+    addresses = {urlsplit(url).netloc for url in re.findall(r'"url":"((?:https?|wss?)://[^"]+)"', netlog.read_text())}
+    fixture = urlsplit(base).netloc
+    assert fixture in addresses
+    # Port 9 is where chrome_launch.js sends the services that have no off switch.
+    assert addresses <= {fixture, "127.0.0.1:9"}, addresses
+    # Chromium refuses port 9 itself: nothing but the page reached the gate.
+    assert all(entry["url"].startswith(base) for entry in replies[2]["result"]["refusals"])
 
 
 def test_socket_deny_applies_even_when_writes_are_allowed(network_site: tuple[str, list[str]]) -> None:
@@ -412,11 +534,14 @@ def test_https_redirect_chain_and_target_policy(tmp_path: Path) -> None:
     ).stdout
     pin = base64.b64encode(hashlib.sha256(der).digest()).decode()
     preload = tmp_path / "pin-test-certificate.cjs"
+    pinned = json.dumps("--ignore-certificate-errors-spki-list=" + pin)
     preload.write_text(
         f"const {{chromium}} = require({json.dumps(str(PROBE / 'node_modules' / 'playwright'))});\n"
+        "const pin = (options) => ({...options,args:[...(options.args||[])," + pinned + "]});\n"
         "const launch = chromium.launch.bind(chromium);\n"
-        "chromium.launch = (options) => launch({...options,args:[...(options.args||[]),"
-        f"{json.dumps('--ignore-certificate-errors-spki-list=' + pin)}]}});\n",
+        "chromium.launch = (options) => launch(pin(options));\n"
+        "const persistent = chromium.launchPersistentContext.bind(chromium);\n"
+        "chromium.launchPersistentContext = (dir, options) => persistent(dir, pin(options));\n",
         encoding="utf-8",
     )
     received: list[str] = []
