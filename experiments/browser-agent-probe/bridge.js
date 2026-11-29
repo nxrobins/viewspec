@@ -1261,10 +1261,14 @@ async function choose(target, value, spec, navigationId, values = null) {
         }
       }
       let found = await page.evaluate(([r,v]) => window.__viewspecLift.findOption(r,v), [ref,value]);
-      while (found.state === "missing" && !found.unsupported && found.coverage !== "complete" && await pause()) {
+      // A page can replace the control while it is searched (a plain search field that becomes a
+      // combobox on focus). A stale ref is resolved again by pause(), not read as a missing option.
+      const waiting = (f) => f.state === "stale" || (f.state === "missing" && !f.unsupported && f.coverage !== "complete");
+      while (waiting(found) && await pause()) {
         found = await page.evaluate(([r,v]) => window.__viewspecLift.findOption(r,v), [ref,value]);
       }
       if (found.state !== "found") {
+        if (found.state === "stale") throw new Error("choose: the control was replaced and not found again; observe again");
         if (found.state === "action") throw new Error(`choose: ${JSON.stringify(found.name)} is a ${found.kind} action, not a supported selection; inspect and use its explicit control`);
         if (found.state === "ambiguous") throw new Error(`choose: more than one option matches ${JSON.stringify(value)}: ${found.names.slice(0, 10).join(", ")}. No rollback was attempted`);
         if (found.state === "disabled") throw new Error(`choose: the option ${JSON.stringify(value)} is disabled`);

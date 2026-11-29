@@ -97,6 +97,9 @@ All notable changes to ViewSpec are documented in this file. The format follows
 
 ### Fixed
 
+- The browser bridge's `choose` no longer reports "no option named" when the page replaces the
+  control while it is searched, as a search field that becomes a combobox on focus does. It finds
+  the new control and waits for its options; if it cannot, it says the control was replaced.
 - Browser form preparation prevents premature and duplicate native submission events and withholds
   activation when the observed form, participating fields, or submission destination changes.
   Results include preparation evidence; edits and application autosaves can still occur before
