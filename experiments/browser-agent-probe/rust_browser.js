@@ -93,23 +93,53 @@ class Session extends EventEmitter {
   }
 }
 
+// A session on the browser target itself, as Playwright's newBrowserCDPSession() gives. The
+// bridge's tab guard uses it to intercept every request in every tab from the browser, so the
+// guard runs the same way on both backends. It sees each browser-level event the host forwards.
+class BrowserSession extends EventEmitter {
+  constructor(browser) {
+    super();
+    this.browser = browser;
+  }
+  async send(method, params = {}) {
+    if (!this.browser.browserSessions.has(this))
+      throw new Error("Browser CDP session detached");
+    return this.browser.host.send(method, params, null);
+  }
+  async detach() {
+    this.browser.browserSessions.delete(this);
+  }
+}
+
 class Browser {
   constructor(host, proxy) {
     this.host = host;
     this.proxy = proxy;
     this.contexts = new Map();
     this.sessions = new Map();
+    this.browserSessions = new Set();
     this.closed = false;
     host.on("event", (event) => {
       if (event.sessionId)
         this.sessions
           .get(event.sessionId)
           ?.dispatch(event.method, event.params || {});
-      else this.event(event.method, event.params || {});
+      else {
+        this.event(event.method, event.params || {});
+        for (const session of this.browserSessions)
+          session.emit(event.method, event.params || {});
+      }
     });
     host.on("disconnect", () => {
+      this.browserSessions.clear();
       for (const context of this.contexts.values()) context.destroy();
     });
+  }
+  async newBrowserCDPSession() {
+    if (this.closed) throw new Error("Browser closed");
+    const session = new BrowserSession(this);
+    this.browserSessions.add(session);
+    return session;
   }
   async initialize() {
     await this.host.send("Target.setAutoAttach", {
@@ -186,6 +216,7 @@ class Browser {
     for (const context of this.contexts.values()) context.destroy();
     this.contexts.clear();
     this.sessions.clear();
+    this.browserSessions.clear();
   }
 }
 

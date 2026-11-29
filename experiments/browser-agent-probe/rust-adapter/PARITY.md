@@ -136,3 +136,8 @@ Open before a performance campaign:
   bridge the same way. No current test reaches that window.
 - `ws` is a runtime dependency of the bridge, and Dependabot does not watch
   `experiments/browser-agent-probe`, so its security updates are by hand.
+
+The blank-popup fix on `main` (nxrobins/viewspec#258) adds a browser-level tab guard to the
+shared bridge. The Rust driver now gives it a browser CDP session, so the guard intercepts every
+tab's requests on both backends and both pay its per-request round trip. The Rust driver's own
+hold on new tabs is not relied on: Chromium does not hold a tab whose navigation its opener writes.

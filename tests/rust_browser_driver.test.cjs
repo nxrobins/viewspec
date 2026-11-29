@@ -454,3 +454,51 @@ test(
     }
   },
 );
+
+test(
+  "a browser CDP session intercepts every tab's requests from the browser target",
+  real,
+  async () => {
+    // The bridge's tab guard runs on this session in both backends. Here the session alone
+    // answers the page: no route and no server, so the page shows its body only if each request
+    // reached the browser-level handler.
+    const browser = await chromium.launch();
+    try {
+      const cdp = await browser.newBrowserCDPSession();
+      const created = [];
+      const paused = [];
+      cdp.on("Target.targetCreated", ({ targetInfo }) =>
+        created.push(targetInfo.type),
+      );
+      cdp.on("Fetch.requestPaused", (event) => {
+        paused.push(`${event.request.method} ${event.request.url}`);
+        cdp
+          .send("Fetch.fulfillRequest", {
+            requestId: event.requestId,
+            responseCode: 200,
+            responseHeaders: [{ name: "content-type", value: "text/html" }],
+            body: Buffer.from("<!doctype html><h1>Guarded</h1>").toString(
+              "base64",
+            ),
+          })
+          .catch(() => {});
+      });
+      await cdp.send("Target.setDiscoverTargets", { discover: true });
+      await cdp.send("Fetch.enable", {
+        patterns: [{ urlPattern: "*", requestStage: "Request" }],
+      });
+      const page = await browser.newPage();
+      await page.goto("http://127.0.0.1:65012/guarded");
+      assert.equal(
+        await page.evaluate(() => document.querySelector("h1")?.textContent),
+        "Guarded",
+      );
+      assert.ok(paused.includes("GET http://127.0.0.1:65012/guarded"), paused);
+      assert.ok(created.includes("page"), created);
+      await cdp.detach();
+      await assert.rejects(cdp.send("Browser.getVersion"), /detached/);
+    } finally {
+      await browser.close();
+    }
+  },
+);
