@@ -482,21 +482,31 @@ async function launch() {
     // WebRTC and QUIC send packets that are not requests and would not pass the gate.
     args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"],
   }, playwrightVersion);
-  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "viewspec-bridge-profile-"));
-  seedProfile(profileDir);
-  try {
-    // The profile's own context only carries the settings. Each page still gets a context of its
-    // own from browser.newPage, and those contexts read the settings from this profile.
-    const context = await chromium.launchPersistentContext(profileDir, options);
-    for (const idle of context.pages()) await idle.close();
-    return context.browser();
-  } catch (error) {
-    throw new Error(
-      "Chromium did not start. Set PLAYWRIGHT_BROWSERS_PATH to the folder with Playwright's browsers, " +
-        "or run `npx playwright install chromium`. " +
-        String(error.message || error).split("\n")[0],
-    );
+  // On CI's Linux runners Chrome once failed to start in about 400 launches: its first page or the
+  // browser closed while Playwright waited for it. That did not happen here in 300 launches, so a
+  // failed start is tried once more from a new profile (nothing has loaded yet), and the whole error,
+  // with Playwright's browser log, goes to stderr for the operator. The agent gets one line.
+  let failure;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+    profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "viewspec-bridge-profile-"));
+    seedProfile(profileDir);
+    try {
+      // The profile's own context only carries the settings. Each page still gets a context of its
+      // own from browser.newPage, and those contexts read the settings from this profile.
+      const context = await chromium.launchPersistentContext(profileDir, options);
+      for (const idle of context.pages()) await idle.close();
+      return context.browser();
+    } catch (error) {
+      failure = error;
+      process.stderr.write(`bridge: Chrome did not start (attempt ${attempt} of 2): ${String(error.message || error)}\n`);
+    }
   }
+  throw new Error(
+    "Chromium did not start. Set PLAYWRIGHT_BROWSERS_PATH to the folder with Playwright's browsers, " +
+      "or run `npx playwright install chromium`. " +
+      String(failure.message || failure).split("\n")[0],
+  );
 }
 
 async function open({

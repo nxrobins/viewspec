@@ -24,7 +24,8 @@ All notable changes to ViewSpec are documented in this file. The format follows
   for. The settings live in `chrome_launch.js` with a copy of Playwright 1.60.0's
   `--disable-features` list; the bridge refuses to start with another Playwright version, and a
   test fails if the copy differs from what Playwright passes. CI checks that the full Chromium
-  build is installed. A bridge session takes about 0.5 s longer to open its first page (805 ms
+  build is installed. A Chrome that fails to start is started once more from a new profile, and
+  the reason goes to stderr. A bridge session takes about 0.5 s longer to open its first page (805 ms
   against 305 ms, median of six on an Apple-silicon Mac).
 - In the browser bridge experiment, write blocking and the origin allowlist now cover the tabs a
   page opens. Both were set on the page alone, and a new tab is another page: a form with

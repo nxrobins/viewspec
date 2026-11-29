@@ -286,6 +286,44 @@ const version = require("playwright/package.json").version;
     assert "ThirdPartyStoragePartitioning" in launched[0].split(",")
 
 
+@pytest.mark.parametrize("failed_starts", [1, 2])
+def test_a_failed_chrome_start_is_tried_once_more(
+    network_site: tuple[str, list[str]], tmp_path: Path, failed_starts: int
+) -> None:
+    # CI's Linux runners once saw Chrome close during launch. The bridge tries a second time and
+    # tells the operator why on stderr; the agent's error stays one line.
+    base, received = network_site
+    preload = tmp_path / "failed-start.cjs"
+    preload.write_text(
+        f"const {{chromium}} = require({json.dumps(str(PROBE / 'node_modules' / 'playwright'))});\n"
+        "const persistent = chromium.launchPersistentContext.bind(chromium);\n"
+        "let calls = 0;\n"
+        f"chromium.launchPersistentContext = (dir, options) => ++calls <= {failed_starts}\n"
+        "  ? Promise.reject(new Error('Target page, context or browser has been closed\\nBrowser logs: (injected)'))\n"
+        "  : persistent(dir, options);\n",
+        encoding="utf-8",
+    )
+    policy = _build(allow_origin=[base], allow_read=[base + "/*"]).browser_config()
+    commands = [{"id": 1, "cmd": "open", "url": base + "/read", "policy": policy}, {"id": 2, "cmd": "close"}]
+    result = subprocess.run(
+        ["node", "--require", str(preload), str(PROBE / "bridge.js")],
+        input="".join(json.dumps(item) + "\n" for item in commands),
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    opened = json.loads(result.stdout.splitlines()[0])
+    assert result.stderr.count("bridge: Chrome did not start (attempt ") == failed_starts
+    assert "Browser logs: (injected)" in result.stderr
+    if failed_starts == 1:
+        assert opened["ok"], opened
+        assert any("/read " in entry for entry in received)
+    else:
+        assert not opened["ok"]
+        assert opened["error"].startswith("Chromium did not start.") and "\n" not in opened["error"]
+        assert "Browser logs" not in opened["error"]
+
+
 def test_chrome_requests_nothing_of_its_own_in_an_open_session(
     network_site: tuple[str, list[str]], tmp_path: Path
 ) -> None:
