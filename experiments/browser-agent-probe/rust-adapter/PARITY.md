@@ -126,9 +126,6 @@ passes. Three parallel copies of the bounded-response suite, three rounds, produ
 
 Open before a performance campaign:
 
-- `rust_socket.js` `connect()` holds the tunnelled socket without an error listener
-  while it reads cookies, before `ws` takes it over. A reset there would stop the
-  bridge the same way. No current test reaches that window.
 - `ws` is a runtime dependency of the bridge, and Dependabot does not watch
   `experiments/browser-agent-probe`, so its security updates are by hand.
 
@@ -146,3 +143,10 @@ and `Local State` into the profile it creates. That settles two items that were 
 performance campaign: the reconciler contact, and the different browsers. For timing, point
 `VIEWSPEC_CHROMIUM` at Playwright's `chromium.executablePath()`, as CI does, so both backends run
 the same build.
+
+The WebSocket relay now guards each tunnelled socket from the moment it holds it, so a reset while
+it reads cookies closes that socket instead of stopping the bridge, and a test resets a tunnel at
+exactly that point. It also applies SameSite as Chromium does for a handshake: SameSite=Strict,
+Lax and unmarked cookies go only to the page's own host and scheme, and on any other handshake only
+SameSite=None cookies go. Without the public suffix list it cannot tell two hosts of one site apart,
+so there it withholds cookies Chromium might send, never the reverse.

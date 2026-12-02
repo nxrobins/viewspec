@@ -9,6 +9,10 @@ const {
 } = require("../experiments/browser-agent-probe/node_modules/ws");
 const { chromium } = require("../experiments/browser-agent-probe/rust_browser");
 const { Keyboard } = require("../experiments/browser-agent-probe/rust_dom");
+const {
+  SocketRelay,
+  cookiesForHandshake,
+} = require("../experiments/browser-agent-probe/rust_socket");
 
 const real = {
   skip: process.env.VIEWSPEC_RUN_RUST_BROWSER_E2E !== "1",
@@ -502,3 +506,76 @@ test(
     }
   },
 );
+
+test("relayed handshakes send SameSite=Strict and Lax cookies only to their own host and scheme", () => {
+  const cookies = [
+    { name: "strict", sameSite: "Strict" },
+    { name: "lax", sameSite: "Lax" },
+    { name: "unmarked" },
+    { name: "none", sameSite: "None" },
+  ];
+  const sent = (initiator, address) =>
+    cookiesForHandshake(cookies, initiator, new URL(address)).map(
+      (cookie) => cookie.name,
+    );
+  const every = ["strict", "lax", "unmarked", "none"];
+  assert.deepEqual(
+    sent("http://127.0.0.1:8000", "ws://127.0.0.1:9000/s"),
+    every,
+  );
+  assert.deepEqual(sent("https://app.example", "wss://app.example/s"), every);
+  // Cross-site, as Chromium judges it: only SameSite=None goes.
+  assert.deepEqual(sent("https://other.example", "wss://app.example/s"), [
+    "none",
+  ]);
+  assert.deepEqual(sent("http://app.example", "wss://app.example/s"), ["none"]);
+  assert.deepEqual(sent("null", "wss://app.example/s"), ["none"]);
+  // Same site, another host: Chromium may send these; the relay withholds them.
+  assert.deepEqual(sent("https://www.app.example", "wss://app.example/s"), [
+    "none",
+  ]);
+});
+
+test("a tunnel reset while the relay reads cookies closes the socket, not the bridge", async () => {
+  // The proxy accepts the tunnel, then resets it while cookies() is still pending.
+  let tunnel;
+  const proxy = http.createServer();
+  proxy.on("connect", (_request, socket) => {
+    tunnel = socket;
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const context = {
+    browser: { proxy: `http://127.0.0.1:${proxy.address().port}` },
+    cookies: async () => {
+      tunnel.resetAndDestroy();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return [];
+    },
+  };
+  const relay = new SocketRelay(context, () => {});
+  const record = {
+    key: "k",
+    page: { closed: true, contextFrames: new Map() },
+    context: 1,
+    id: 1,
+    origin: "http://127.0.0.1:1",
+    url: "ws://127.0.0.1:1/socket",
+    closed: false,
+    ws: null,
+    tunnel: null,
+    socket: null,
+    queued: 0,
+    delivery: Promise.resolve(),
+  };
+  relay.records.set(record.key, record);
+  try {
+    await relay.connect(record, []);
+    assert.equal(record.closed, true);
+    assert.equal(record.ws, null);
+    assert.equal(relay.records.size, 0);
+  } finally {
+    proxy.close();
+  }
+});

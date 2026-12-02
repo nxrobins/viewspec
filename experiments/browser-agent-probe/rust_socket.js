@@ -159,6 +159,7 @@ class SocketRelay {
       request.on("error", reject);
       request.on("timeout", () => request.destroy(new Error("proxy timeout")));
       request.on("connect", (response, socket, head) => {
+        this.guard(record, socket);
         if (response.statusCode !== 200) {
           socket.destroy();
           reject(new Error("proxy refused socket"));
@@ -182,12 +183,22 @@ class SocketRelay {
           ...(net.isIP(url.hostname) ? {} : { servername: url.hostname }),
         });
         record.socket = secure;
+        this.guard(record, secure);
         secure.once("error", reject);
         secure.once("secureConnect", () => resolve(secure));
         secure.setTimeout(5000, () => secure.destroy(new Error("TLS timeout")));
       });
     socket.setTimeout(0);
     return socket;
+  }
+  // From the moment the relay holds a tunnelled socket until ws takes it over, nothing else listens
+  // for its errors: Node's http client lets go of a CONNECT socket, and the TLS listener above is
+  // `once`. A reset then (while the relay reads cookies, say) was an unhandled ECONNRESET that
+  // stopped the bridge. Once ws has the socket, ws reports its errors and this does nothing.
+  guard(record, socket) {
+    socket.on("error", () => {
+      if (!record.ws) this.stop(record, 1006, "", true).catch(() => {});
+    });
   }
   async connect(record, protocols) {
     const url = new URL(record.url);
@@ -198,10 +209,12 @@ class SocketRelay {
       socket.destroy();
       return;
     }
-    const cookies = await this.context.cookies([
-      record.url.replace(/^ws/, "http"),
-    ]);
-    if (record.closed) {
+    const cookies = cookiesForHandshake(
+      await this.context.cookies([record.url.replace(/^ws/, "http")]),
+      record.origin,
+      url,
+    );
+    if (record.closed || socket.destroyed) {
       socket.destroy();
       return;
     }
@@ -289,4 +302,25 @@ class SocketRelay {
       this.stop(record, 1001, "context closed", false).catch(() => {});
   }
 }
-module.exports = { SocketRelay, SOCKET_CSP };
+// The cookies a handshake from `initiator` (the page's origin) to `url` may carry. Chromium sends
+// SameSite=Strict and Lax cookies, and unmarked ones (which it treats as Lax), only when the
+// handshake is same-site. Same-site means one registrable domain and scheme, which takes the public
+// suffix list to tell; the relay counts only the socket's own host and scheme. On any other
+// handshake, an opaque origin's included, it sends SameSite=None cookies only. Where this differs
+// from Chromium it withholds a cookie that Chromium would send, never the reverse.
+function cookiesForHandshake(cookies, initiator, url) {
+  let sameSite = false;
+  try {
+    const from = new URL(initiator);
+    sameSite =
+      from.hostname === url.hostname &&
+      from.protocol === (url.protocol === "wss:" ? "https:" : "http:");
+  } catch {
+    // "null" and other opaque origins are cross-site.
+  }
+  return sameSite
+    ? cookies
+    : cookies.filter((cookie) => cookie.sameSite === "None");
+}
+
+module.exports = { SocketRelay, SOCKET_CSP, cookiesForHandshake };
