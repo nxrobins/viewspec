@@ -298,9 +298,13 @@ jobs:
         working-directory: experiments/browser-agent-probe
         run: npm ci --ignore-scripts
 
+      # The bridge runs Chrome for Testing (new headless), not the headless shell: see
+      # chrome_launch.js. `install chromium` fetches both; fail here if the full build is missing.
       - name: Install the browser engine
         working-directory: experiments/browser-agent-probe
-        run: npx playwright install --with-deps chromium
+        run: |
+          npx playwright install --with-deps chromium
+          test -x "$(node -p 'require("playwright").chromium.executablePath()')"
 
       - name: Scripted agent on the bridge
         run: python experiments/browser-agent-probe/demo_agent.py
