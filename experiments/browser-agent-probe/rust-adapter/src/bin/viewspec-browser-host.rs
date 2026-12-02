@@ -84,6 +84,28 @@ async fn run() -> Result<()> {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str().ok_or(Error::InvalidArgument)?.to_owned()),
     };
+    // The bridge's Chrome settings (chrome_launch.js): switches, and the profile's two files.
+    options.extra_args = match launch.get("args") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or(Error::InvalidArgument)?
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .map(str::to_owned)
+                    .ok_or(Error::InvalidArgument)
+            })
+            .collect::<Result<_>>()?,
+    };
+    options.preferences = match launch.get("preferences") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.clone()),
+    };
+    options.local_state = match launch.get("local_state") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.clone()),
+    };
     let browser = match Browser::launch(options).await {
         Ok(browser) => browser,
         Err(error) => {

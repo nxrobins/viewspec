@@ -126,11 +126,6 @@ passes. Three parallel copies of the bounded-response suite, three rounds, produ
 
 Open before a performance campaign:
 
-- The backends do not run the same browser. Playwright's headless mode uses
-  `chromium_headless_shell` from its own revision (1223 with Playwright 1.60), while
-  the Rust host runs the full Chrome for Testing build named by `VIEWSPEC_CHROMIUM`
-  (1234 here). Timing comparisons need one build, or the difference stated.
-- The reconciler contact above.
 - `rust_socket.js` `connect()` holds the tunnelled socket without an error listener
   while it reads cookies, before `ws` takes it over. A reset there would stop the
   bridge the same way. No current test reaches that window.
@@ -141,3 +136,13 @@ The blank-popup fix on `main` (nxrobins/viewspec#258) adds a browser-level tab g
 shared bridge. The Rust driver now gives it a browser CDP session, so the guard intercepts every
 tab's requests on both backends and both pay its per-request round trip. The Rust driver's own
 hold on new tabs is not relied on: Chromium does not hold a tab whose navigation its opener writes.
+
+Since nxrobins/viewspec#259 both backends run full Chrome with the settings in `chrome_launch.js`:
+the same `--disable-features` list, Google's sign-in and push addresses moved to port 9, and a
+profile with "Preload pages" off, which is what stops speculation-rules prefetch (it bypasses
+DevTools interception). The Rust host takes the switches through its launch message, refusing any
+it owns (profile, transport, proxy, certificates, sandbox, headless), and writes `Preferences`
+and `Local State` into the profile it creates. That settles two items that were open before a
+performance campaign: the reconciler contact, and the different browsers. For timing, point
+`VIEWSPEC_CHROMIUM` at Playwright's `chromium.executablePath()`, as CI does, so both backends run
+the same build.

@@ -50,7 +50,16 @@ class RustHost extends EventEmitter {
     proxy = null,
     certificatePins = null,
     timeoutMs = 35000,
+    args = [],
+    preferences = null,
+    localState = null,
   } = {}) {
+    // Chrome settings for the host's own profile (chrome_launch.js). The host refuses switches it owns.
+    if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string"))
+      throw new Error("Rust browser args must be strings");
+    for (const value of [preferences, localState])
+      if (value !== null && (typeof value !== "object" || Array.isArray(value)))
+        throw new Error("Rust browser profile settings must be objects");
     if (!executable || !path.isAbsolute(executable))
       throw new Error(
         "Rust backend requires an absolute VIEWSPEC_CHROMIUM executable path",
@@ -84,6 +93,9 @@ class RustHost extends EventEmitter {
         proxy,
         certificate_pins: certificatePins,
         timeout_ms: timeoutMs,
+        args,
+        preferences,
+        local_state: localState,
       });
       if (
         !Number.isSafeInteger(ready.eventSequence) ||

@@ -96,6 +96,7 @@ def network_site() -> Iterator[tuple[str, list[str]]]:
                 "/frame-srcdoc": "const f=document.createElement('iframe');f.onload=()=>{const b=f.contentDocument.querySelector('button');if(b)document.querySelector('h1').textContent=b.textContent};f.srcdoc='<button>Srcdoc ready</button>';document.body.append(f)",
                 "/frame-schemes": "const a=document.createElement('iframe');a.src='data:text/html,Data%20frame';document.body.append(a);const b=document.createElement('iframe');b.src=URL.createObjectURL(new Blob(['Blob frame'],{type:'text/html'}));document.body.append(b)",
                 "/popup": "window.open('/read')",
+                "/form": "document.body.insertAdjacentHTML('beforeend','<form method=POST action=/write><label>Email <input name=email autocomplete=email></label><label>Name <input name=name autocomplete=name></label><button>Send</button></form>')",
                 "/speculate-dynamic": "const s=document.createElement('script');s.type='speculationrules';"
                 f"s.textContent={json.dumps(SPECULATION_RULES)};document.head.append(s)",
                 # Each tab is driven before Playwright can know it: a form written into it and sent.
@@ -225,6 +226,24 @@ def test_reset_tunnel_does_not_stop_the_bridge(network_site: tuple[str, list[str
         bridge.wait(timeout=10)
         for stream in (bridge.stdin, bridge.stdout, bridge.stderr):
             stream.close()
+
+
+def _wrap_chrome_start(path: Path, body: str, prelude: str = "") -> Path:
+    """A preload that wraps the function bridge.js starts Chrome with, on either backend.
+
+    ``body`` is a JavaScript expression over ``start`` (the original function) and ``args`` (its
+    arguments, the launch options last): Playwright's launchPersistentContext, the Rust driver's launch.
+    """
+    rust = os.environ.get("VIEWSPEC_BROWSER_BACKEND") == "rust"
+    module = PROBE / ("rust_browser.js" if rust else "node_modules/playwright")
+    name = "launch" if rust else "launchPersistentContext"
+    path.write_text(
+        f"const {{chromium}} = require({json.dumps(str(module))});\n"
+        f"const start = chromium.{name}.bind(chromium);\n{prelude}\n"
+        f"chromium.{name} = (...args) => {body};\n",
+        encoding="utf-8",
+    )
+    return path
 
 
 def test_allowed_redirect_chain_keeps_browser_url(network_site: tuple[str, list[str]]) -> None:
@@ -373,15 +392,12 @@ def test_a_failed_chrome_start_is_tried_once_more(
     # CI's Linux runners once saw Chrome close during launch. The bridge tries a second time and
     # tells the operator why on stderr; the agent's error stays one line.
     base, received = network_site
-    preload = tmp_path / "failed-start.cjs"
-    preload.write_text(
-        f"const {{chromium}} = require({json.dumps(str(PROBE / 'node_modules' / 'playwright'))});\n"
-        "const persistent = chromium.launchPersistentContext.bind(chromium);\n"
-        "let calls = 0;\n"
-        f"chromium.launchPersistentContext = (dir, options) => ++calls <= {failed_starts}\n"
-        "  ? Promise.reject(new Error('Target page, context or browser has been closed\\nBrowser logs: (injected)'))\n"
-        "  : persistent(dir, options);\n",
-        encoding="utf-8",
+    preload = _wrap_chrome_start(
+        tmp_path / "failed-start.cjs",
+        f"++calls <= {failed_starts}"
+        " ? Promise.reject(new Error('Target page, context or browser has been closed\\nBrowser logs: (injected)'))"
+        " : start(...args)",
+        prelude="let calls = 0;",
     )
     policy = _build(allow_origin=[base], allow_read=[base + "/*"]).browser_config()
     commands = [{"id": 1, "cmd": "open", "url": base + "/read", "policy": policy}, {"id": 2, "cmd": "close"}]
@@ -404,26 +420,26 @@ def test_a_failed_chrome_start_is_tried_once_more(
         assert "Browser logs" not in opened["error"]
 
 
-def test_chrome_requests_nothing_of_its_own_in_an_open_session(
-    network_site: tuple[str, list[str]], tmp_path: Path
-) -> None:
+@pytest.mark.parametrize("sealed", [False, True], ids=["open-session", "sealed-form-page"])
+def test_chrome_requests_nothing_of_its_own(network_site: tuple[str, list[str]], tmp_path: Path, sealed: bool) -> None:
     # In an open session the gate passes every public address, so Chrome's own services (sign-in,
     # push messaging, network time, AI mode, secure DNS) would reach their servers. A net log of the
     # bridge's browser shows every request it began. Each service starts within 5 seconds of launch.
+    # Some wait for a page: autofill asks about each form, so the sealed case loads one. The gate
+    # refuses what Chrome asks for there, but the net log still shows the attempt.
     base, _ = network_site
     netlog = tmp_path / "netlog.json"
-    preload = tmp_path / "net-log.cjs"
-    preload.write_text(
-        f"const {{chromium}} = require({json.dumps(str(PROBE / 'node_modules' / 'playwright'))});\n"
-        "const persistent = chromium.launchPersistentContext.bind(chromium);\n"
-        "chromium.launchPersistentContext = (dir, options) => persistent(dir, {...options,args:"
-        f"[...(options.args||[]),{json.dumps('--log-net-log=' + str(netlog))}]}});\n",
-        encoding="utf-8",
+    preload = _wrap_chrome_start(
+        tmp_path / "net-log.cjs",
+        "start(...args.slice(0, -1), {...args.at(-1), args: [...(args.at(-1).args || []), "
+        + json.dumps("--log-net-log=" + str(netlog))
+        + "]})",
     )
+    # Open: no origin list, and the gate refuses the loopback page itself, which is all that case needs.
+    policy = (_build(allow_origin=[base], allow_read=[base + "/*"]) if sealed else _build()).browser_config()
     replies = _run(
         [
-            # Open: no origin list. The gate refuses the loopback page itself, which is all this needs.
-            {"id": 1, "cmd": "open", "url": base + "/read", "policy": _build().browser_config()},
+            {"id": 1, "cmd": "open", "url": base + ("/form" if sealed else "/read"), "policy": policy},
             {"id": 2, "cmd": "wait_change", "timeout_ms": 8000},
             {"id": 3, "cmd": "writes"},
             {"id": 4, "cmd": "close"},

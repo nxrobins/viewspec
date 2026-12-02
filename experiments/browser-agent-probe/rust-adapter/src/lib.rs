@@ -32,6 +32,13 @@ pub struct LaunchOptions {
     pub proxy: Option<String>,
     /// Explicit test/operator SPKI pins; never a blanket certificate bypass.
     pub certificate_pins: Option<String>,
+    /// Further Chromium switches from the trusted host, given after the host's own; a later
+    /// `--disable-features` replaces the host's list. Switches the host owns are refused.
+    pub extra_args: Vec<String>,
+    /// JSON objects written into the fresh profile before launch, as `Default/Preferences`
+    /// and `Local State`.
+    pub preferences: Option<serde_json::Value>,
+    pub local_state: Option<serde_json::Value>,
 }
 
 impl LaunchOptions {
@@ -41,8 +48,52 @@ impl LaunchOptions {
             command_timeout: Duration::from_secs(5),
             proxy: None,
             certificate_pins: None,
+            extra_args: Vec::new(),
+            preferences: None,
+            local_state: None,
         }
     }
+}
+
+/// Switches only the host sets: the profile, the private transport, the network path,
+/// certificate trust, the sandbox and the headless mode. `extra_args` may not set them.
+const HOST_SWITCHES: &[&str] = &[
+    "--user-data-dir",
+    "--remote-debugging",
+    "--proxy",
+    "--no-proxy-server",
+    "--ignore-certificate-errors",
+    "--no-sandbox",
+    "--disable-web-security",
+    "--headless",
+    "--load-extension",
+    "--disable-extensions-except",
+];
+
+fn valid_extra_args(args: &[String]) -> bool {
+    args.len() <= 64
+        && args.iter().all(|arg| {
+            arg.len() <= 4096
+                && arg.starts_with("--")
+                && !arg.contains('\0')
+                && !HOST_SWITCHES.iter().any(|owned| arg.starts_with(owned))
+        })
+}
+
+/// Writes a JSON object of at most 64 KiB to a file of the new profile.
+fn write_profile_file(path: &std::path::Path, value: &serde_json::Value) -> Result<()> {
+    if !value.is_object() {
+        return Err(Error::InvalidArgument);
+    }
+    let bytes = serde_json::to_vec(value).map_err(|_| Error::InvalidArgument)?;
+    if bytes.len() > 64 * 1024 {
+        return Err(Error::InvalidArgument);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, bytes)?;
+    Ok(())
 }
 
 /// Owns a fresh disposable profile and Chromium process. Drop kills and reaps the child.
@@ -85,7 +136,19 @@ impl Browser {
                 return Err(Error::InvalidArgument);
             }
         }
+        if !valid_extra_args(&options.extra_args) {
+            return Err(Error::InvalidArgument);
+        }
         let profile = tempfile::tempdir()?;
+        if let Some(preferences) = &options.preferences {
+            write_profile_file(
+                &profile.path().join("Default").join("Preferences"),
+                preferences,
+            )?;
+        }
+        if let Some(local_state) = &options.local_state {
+            write_profile_file(&profile.path().join("Local State"), local_state)?;
+        }
         let (host, child_socket) = UnixStream::pair()?;
         // Reserve a source above the destination FDs before fork. Otherwise dup2(…, 3)
         // could overwrite the source needed by dup2(…, 4). The original stays CLOEXEC.
@@ -135,6 +198,7 @@ impl Browser {
         if let Some(pins) = options.certificate_pins {
             command.arg(format!("--ignore-certificate-errors-spki-list={pins}"));
         }
+        command.args(&options.extra_args);
         // SAFETY: pre_exec only calls async-signal-safe dup2, then constructs an OS error
         // on failure. Both descriptors refer to one full-duplex private socket, with
         // Chromium reading FD 3 and writing FD 4 using its NUL-framed pipe protocol.
@@ -567,5 +631,64 @@ fn status(value: &Value) -> Result<()> {
         Some("unsupported") => Err(Error::Unsupported),
         Some("blocked") => Err(Error::NotActionable),
         _ => Err(Error::InvalidMessage),
+    }
+}
+
+#[cfg(test)]
+mod launch_option_tests {
+    use super::*;
+
+    fn allowed(args: &[&str]) -> bool {
+        valid_extra_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn extra_args_cannot_set_switches_the_host_owns() {
+        assert!(allowed(&[
+            "--disable-features=Translate,AutofillServerCommunication",
+            "--gaia-url=http://127.0.0.1:9/",
+            "--log-net-log=/tmp/netlog.json",
+        ]));
+        for owned in [
+            "--user-data-dir=/tmp/elsewhere",
+            "--remote-debugging-port=9222",
+            "--remote-debugging-pipe",
+            "--proxy-server=http://127.0.0.1:1",
+            "--proxy-bypass-list=*",
+            "--proxy-pac-url=http://127.0.0.1:1/pac",
+            "--no-proxy-server",
+            "--ignore-certificate-errors",
+            "--ignore-certificate-errors-spki-list=AAAA",
+            "--no-sandbox",
+            "--disable-web-security",
+            "--headless=old",
+            "--load-extension=/tmp/extension",
+            "--disable-extensions-except=/tmp/extension",
+        ] {
+            assert!(!allowed(&[owned]), "{owned} must stay the host's");
+        }
+        assert!(!allowed(&["disable-features=Translate"]));
+        assert!(!allowed(&["--a\0b"]));
+        assert!(!allowed(&vec!["--mute-audio"; 65]));
+    }
+
+    #[test]
+    fn profile_files_are_small_json_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Default").join("Preferences");
+        let preferences = serde_json::json!({"net": {"network_prediction_options": 2}});
+        write_profile_file(&path, &preferences).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
+            preferences
+        );
+        assert_eq!(
+            write_profile_file(&path, &serde_json::json!([1])),
+            Err(Error::InvalidArgument)
+        );
+        assert_eq!(
+            write_profile_file(&path, &serde_json::json!({"x": "a".repeat(70_000)})),
+            Err(Error::InvalidArgument)
+        );
     }
 }

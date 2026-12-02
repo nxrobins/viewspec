@@ -1018,14 +1018,17 @@ class Download {
 
 const chromium = {
   async launch(options = {}) {
+    const args = options.args || [];
+    const pins = args.find((s) =>
+      s.startsWith("--ignore-certificate-errors-spki-list="),
+    );
     const host = await RustHost.launch({
       proxy: options.proxy?.server || null,
-      certificatePins:
-        (options.args || [])
-          .find((s) => s.startsWith("--ignore-certificate-errors-spki-list="))
-          ?.split("=")
-          .slice(1)
-          .join("=") || null,
+      certificatePins: pins?.split("=").slice(1).join("=") || null,
+      // Pins have their own checked option; the host refuses them as a plain switch.
+      args: args.filter((s) => s !== pins),
+      preferences: options.preferences || null,
+      localState: options.localState || null,
     });
     const browser = new Browser(host, options.proxy?.server || null);
     try {
