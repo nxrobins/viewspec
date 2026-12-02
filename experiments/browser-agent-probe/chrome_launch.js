@@ -41,8 +41,16 @@ const PLAYWRIGHT_DISABLED_FEATURES = [
   "msEdgeUpdateLaunchServicesPreferredVersion",
 ];
 
-// The AI-mode eligibility check (www.google.com/async/folae).
-const BRIDGE_DISABLED_FEATURES = ["AimEligibilityService", "AimEnabled"];
+// The AI-mode eligibility check (www.google.com/async/folae); autofill crowdsourcing, which asks
+// content-autofill.googleapis.com about every page with a form; preconnects to the search engine.
+const BRIDGE_DISABLED_FEATURES = [
+  "AimEligibilityService",
+  "AimEnabled",
+  "AimServerEligibilityEnabled",
+  "AimServerRequestOnStartupEnabled",
+  "AutofillServerCommunication",
+  "PreconnectToSearch",
+];
 
 // Google sign-in (accounts.google.com/ListAccounts) and push messaging check-in
 // (android.clients.google.com/checkin) have no off switch. Their addresses are moved to port 9,
@@ -95,11 +103,28 @@ function chromeOptions(options, playwrightVersion) {
   };
 }
 
+// The options for the Rust driver's chromium.launch: the same Chrome, switches and settings. Its host
+// owns the profile and writes PREFERENCES and LOCAL_STATE into it. Chromium keeps only the last
+// --disable-features, so the whole list goes after the host's own.
+function rustChromeOptions(options) {
+  return {
+    ...options,
+    args: [
+      ...(options.args || []),
+      `--disable-features=${[...PLAYWRIGHT_DISABLED_FEATURES, ...BRIDGE_DISABLED_FEATURES].join(",")}`,
+      ...NOWHERE_SWITCHES,
+    ],
+    preferences: PREFERENCES,
+    localState: LOCAL_STATE,
+  };
+}
+
 module.exports = {
   BRIDGE_DISABLED_FEATURES,
   NOWHERE,
   PLAYWRIGHT_DISABLED_FEATURES,
   PLAYWRIGHT_VERSION,
   chromeOptions,
+  rustChromeOptions,
   seedProfile,
 };

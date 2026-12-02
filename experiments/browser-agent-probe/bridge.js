@@ -75,8 +75,10 @@ function loadPlaywright() {
   }
 }
 
-const { chromium, version: playwrightVersion } = loadPlaywright();
-const { chromeOptions, seedProfile } = require("./chrome_launch");
+const backend = process.env.VIEWSPEC_BROWSER_BACKEND || "playwright";
+if (!["playwright", "rust"].includes(backend)) throw new Error("Unknown browser backend");
+const { chromium, version: playwrightVersion } = backend === "rust" ? require("./rust_browser") : loadPlaywright();
+const { chromeOptions, rustChromeOptions, seedProfile } = require("./chrome_launch");
 
 const LIBRARY = ["editor_inpage.js", "lift_inpage.js"].map(file => fs.readFileSync(path.join(__dirname, file), "utf8")).join("\n");
 const INTERACTIVE_SELECTOR = [
@@ -261,6 +263,12 @@ async function startGate() {
   });
   // A tunnel: every https request, and every WebSocket.
   server.on("connect", async (request, socket, head) => {
+    // Node removed its own error listener from this socket before emitting "connect". Until this
+    // handler adds one, a client reset (ECONNRESET) is an unhandled error that stops the bridge.
+    // So the listener comes first, and serves every stage: while the name is vetted, after a
+    // refusal, during the dial and inside the tunnel. A reset leaves the far side nothing to carry.
+    let out;
+    socket.on("error", () => out?.destroy());
     const match = /^(.+):(\d+)$/.exec(request.url);
     let addresses;
     try {
@@ -270,15 +278,14 @@ async function startGate() {
       refuse(request.url, String(error.message || error));
       return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     }
-    socket.on("error", () => {});
-    let out;
     try {
       out = await dial(addresses, Number(match[2]));
     } catch (error) {
       return socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
     }
+    // The browser left while the gate dialled: its "close" has passed, so drop the new connection now.
+    if (socket.destroyed) return out.destroy();
     out.on("error", () => socket.destroy());
-    socket.on("error", () => out.destroy());
     socket.on("close", () => out.destroy());
     out.on("close", () => socket.destroy());
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -564,21 +571,25 @@ async function launch() {
   // With a policy, the browser has one way out: the gate. "<-loopback>" sends requests to this
   // computer through it too; Chromium would otherwise let those go round a proxy.
   if (!gate) throw new Error("boundary: the network gate must start before Chromium");
-  const options = chromeOptions({
+  const base = {
     proxy: { server: `http://127.0.0.1:${gate.port}`, bypass: "<-loopback>" },
     // WebRTC and QUIC send packets that are not requests and would not pass the gate.
     args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"],
-  }, playwrightVersion);
+  };
+  // Both backends run Chrome with chrome_launch.js's switches and profile settings. Playwright gets
+  // a persistent context on a profile the bridge seeds; the Rust host seeds the profile it owns.
+  const options = backend === "rust" ? rustChromeOptions(base) : chromeOptions(base, playwrightVersion);
   // On CI's Linux runners Chrome once failed to start in about 400 launches: its first page or the
   // browser closed while Playwright waited for it. That did not happen here in 300 launches, so a
   // failed start is tried once more from a new profile (nothing has loaded yet), and the whole error,
   // with Playwright's browser log, goes to stderr for the operator. The agent gets one line.
   let failure;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
-    profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "viewspec-bridge-profile-"));
-    seedProfile(profileDir);
     try {
+      if (backend === "rust") return await chromium.launch(options);
+      if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+      profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "viewspec-bridge-profile-"));
+      seedProfile(profileDir);
       // The profile's own context only carries the settings. Each page still gets a context of its
       // own from browser.newPage, and those contexts read the settings from this profile.
       const context = await chromium.launchPersistentContext(profileDir, options);
