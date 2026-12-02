@@ -9,6 +9,24 @@ All notable changes to ViewSpec are documented in this file. The format follows
 
 ### Security
 
+- In the browser bridge experiment, speculation rules can no longer make the browser fetch what the
+  policy refuses. A page could add `<script type="speculationrules">` (in its HTML or from a
+  script) or send a `Speculation-Rules` header, and Chromium's prefetch service fetched each listed
+  URL itself, outside the request handler and DevTools interception: a GET marked
+  `--mutation-url`, a `--deny-url` address and an unclassified read all reached the server, and
+  the journal recorded none of them. No Chromium switch turns this off, and a CSP that allows
+  inline scripts allows inline rules. The bridge now runs Chrome (new headless) instead of the
+  headless shell, from a fresh profile with "Preload pages" off, so Chromium refuses every
+  speculative prefetch before contact. It also removes the `Speculation-Rules` header from the
+  documents it checks. Chrome's own services that the headless shell lacks (Google sign-in, push
+  messaging check-in, network time, AI-mode eligibility, secure-DNS probes) are turned off, and a
+  net log test checks that in an open session the browser requests nothing the page did not ask
+  for. The settings live in `chrome_launch.js` with a copy of Playwright 1.60.0's
+  `--disable-features` list; the bridge refuses to start with another Playwright version, and a
+  test fails if the copy differs from what Playwright passes. CI checks that the full Chromium
+  build is installed. A Chrome that fails to start is started once more from a new profile, and
+  the reason goes to stderr. A bridge session takes about 0.5 s longer to open its first page (805 ms
+  against 305 ms, median of six on an Apple-silicon Mac).
 - In the browser bridge experiment, a page with writes blocked could still post from a blank tab
   of its own: it called `window.open('')`, wrote a form into the tab and submitted it at once. The
   test server received the post in 9 of 30 runs, and `blocked_writes` stayed empty in all of
@@ -107,6 +125,9 @@ All notable changes to ViewSpec are documented in this file. The format follows
   after a refusal was an unhandled error. The bridge exited, and the agent's next call failed with
   `bridge.js stopped`. The gate now listens first, and drops a connection it dialled for a browser
   that has already gone.
+- The browser bridge's `choose` no longer reports "no option named" when the page replaces the
+  control while it is searched, as a search field that becomes a combobox on focus does. It finds
+  the new control and waits for its options; if it cannot, it says the control was replaced.
 - Browser form preparation prevents premature and duplicate native submission events and withholds
   activation when the observed form, participating fields, or submission destination changes.
   Results include preparation evidence; edits and application autosaves can still occur before

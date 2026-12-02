@@ -320,7 +320,10 @@ string as well (`git grep -nF <old version>`): error messages, tests and root fi
   (`tests/test_react_dependency_seeds.py` checks both). The browser bridge has a lockfile of its
   own that the same test holds to the seeds: run
   `npm install --save-dev --save-exact --ignore-scripts playwright@<version>` in
-  `experiments/browser-agent-probe`. The new
+  `experiments/browser-agent-probe`, then copy the new release's `--disable-features` list into
+  `experiments/browser-agent-probe/chrome_launch.js` and set its `PLAYWRIGHT_VERSION`: the bridge
+  refuses to start with any other version, and
+  `test_chrome_keeps_every_feature_playwright_turns_off` fails showing the list Playwright passes. The new
   release usually expects a new Chromium build: reinstall it as in the development setup, refresh
   the goldens, and run the full suite; `pretext-e2e.yml` runs on the pull request. The template
   ships the pin to every generated app, so add a changelog entry.

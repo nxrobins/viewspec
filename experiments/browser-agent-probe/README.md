@@ -746,6 +746,11 @@ every matching URL, including query strings, and the browser cannot infer the se
 Direct opening accepts HTTP(S) URL spellings without embedded credentials. Subframes are restricted to the current top document’s exact origin or inline frame content.
 Workers and popup network access are disabled. HTML documents pass through a Chromium response check before
 execution with a 10 MiB and 10 second limit. Unsupported documents can fail to load.
+Speculative prefetch is off: the bridge runs Chrome (new headless, which `npx playwright install
+chromium` installs) from a profile with "Preload pages" off, because Chromium fetches the URLs
+that speculation rules list without passing them to the request check. Chrome's own services
+that contact Google or a DNS-over-HTTPS server are turned off too (see `chrome_launch.js`).
+The settings are taken from Playwright 1.60.0, and the bridge refuses to start with another version.
 
 `--confirm dismiss` is the default. On a listed origin `--confirm accept` answers JavaScript
 confirmation boxes affirmatively. The step reports the actual answer. JavaScript prompts are

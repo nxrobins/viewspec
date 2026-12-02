@@ -48,6 +48,7 @@ const dns = require("dns").promises;
 const fs = require("fs");
 const http = require("http");
 const net = require("net");
+const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const { RequestActivity } = require("./readiness");
@@ -55,15 +56,16 @@ const { execSync } = require("child_process");
 
 // MCP hosts often start servers with a small environment (no NODE_PATH), so look for Playwright
 // next to this file, then on NODE_PATH, then in npm's global folder.
+// The version goes with it: the Chrome settings hold for one version (see chrome_launch.js).
 function loadPlaywright() {
   try {
-    return require("playwright");
+    return { ...require("playwright"), version: require("playwright/package.json").version };
   } catch (error) {
     // Not installed locally or on NODE_PATH.
   }
   try {
     const root = execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return require(path.join(root, "playwright"));
+    return { ...require(path.join(root, "playwright")), version: require(path.join(root, "playwright", "package.json")).version };
   } catch (error) {
     process.stderr.write(
       "Playwright for Node was not found. Run `npm install playwright` in " +
@@ -75,7 +77,8 @@ function loadPlaywright() {
 
 const backend = process.env.VIEWSPEC_BROWSER_BACKEND || "playwright";
 if (!["playwright", "rust"].includes(backend)) throw new Error("Unknown browser backend");
-const { chromium } = backend === "rust" ? require("./rust_browser") : loadPlaywright();
+const { chromium, version: playwrightVersion } = backend === "rust" ? require("./rust_browser") : loadPlaywright();
+const { chromeOptions, seedProfile } = require("./chrome_launch");
 
 const LIBRARY = ["editor_inpage.js", "lift_inpage.js"].map(file => fs.readFileSync(path.join(__dirname, file), "utf8")).join("\n");
 const INTERACTIVE_SELECTOR = [
@@ -444,7 +447,8 @@ async function installResponsePolicy(target) {
           responseCode: event.responseStatusCode,
           responsePhrase: event.responseStatusText,
           responseHeaders: [
-            ...headers.filter((header) => !["content-encoding", "content-length", "transfer-encoding"].includes(header.name.toLowerCase())),
+            // Speculation rules cannot prefetch (see launch); the header would still fetch its rules.
+            ...headers.filter((header) => !["content-encoding", "content-length", "transfer-encoding", "speculation-rules"].includes(header.name.toLowerCase())),
             { name: "Content-Security-Policy", value: `worker-src 'none'; object-src 'none'; frame-src ${originOf(event.request.url)}` },
           ],
           body: Buffer.concat(chunks).toString("base64"),
@@ -556,24 +560,47 @@ async function ensureLibrary() {
   await page.evaluate(LIBRARY);
 }
 
+// The browser's profile: a new folder for each bridge, with the settings of chrome_launch.js (among
+// them "Preload pages" off, which keeps speculation rules from fetching what the policy refuses).
+let profileDir = null;
+process.on("exit", () => {
+  if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+});
+
 async function launch() {
   // With a policy, the browser has one way out: the gate. "<-loopback>" sends requests to this
   // computer through it too; Chromium would otherwise let those go round a proxy.
   if (!gate) throw new Error("boundary: the network gate must start before Chromium");
-  const options = {
+  const options = chromeOptions({
     proxy: { server: `http://127.0.0.1:${gate.port}`, bypass: "<-loopback>" },
     // WebRTC and QUIC send packets that are not requests and would not pass the gate.
     args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"],
-  };
-  try {
-    return await chromium.launch(options);
-  } catch (error) {
-    throw new Error(
-      "Chromium did not start. Set PLAYWRIGHT_BROWSERS_PATH to the folder with Playwright's browsers, " +
-        "or run `npx playwright install chromium`. " +
-        String(error.message || error).split("\n")[0],
-    );
+  }, playwrightVersion);
+  // On CI's Linux runners Chrome once failed to start in about 400 launches: its first page or the
+  // browser closed while Playwright waited for it. That did not happen here in 300 launches, so a
+  // failed start is tried once more from a new profile (nothing has loaded yet), and the whole error,
+  // with Playwright's browser log, goes to stderr for the operator. The agent gets one line.
+  let failure;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+    profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "viewspec-bridge-profile-"));
+    seedProfile(profileDir);
+    try {
+      // The profile's own context only carries the settings. Each page still gets a context of its
+      // own from browser.newPage, and those contexts read the settings from this profile.
+      const context = await chromium.launchPersistentContext(profileDir, options);
+      for (const idle of context.pages()) await idle.close();
+      return context.browser();
+    } catch (error) {
+      failure = error;
+      process.stderr.write(`bridge: Chrome did not start (attempt ${attempt} of 2): ${String(error.message || error)}\n`);
+    }
   }
+  throw new Error(
+    "Chromium did not start. Set PLAYWRIGHT_BROWSERS_PATH to the folder with Playwright's browsers, " +
+      "or run `npx playwright install chromium`. " +
+      String(failure.message || failure).split("\n")[0],
+  );
 }
 
 async function open({
@@ -1364,10 +1391,14 @@ async function choose(target, value, spec, navigationId, values = null) {
         }
       }
       let found = await page.evaluate(([r,v]) => window.__viewspecLift.findOption(r,v), [ref,value]);
-      while (found.state === "missing" && !found.unsupported && found.coverage !== "complete" && await pause()) {
+      // A page can replace the control while it is searched (a plain search field that becomes a
+      // combobox on focus). A stale ref is resolved again by pause(), not read as a missing option.
+      const waiting = (f) => f.state === "stale" || (f.state === "missing" && !f.unsupported && f.coverage !== "complete");
+      while (waiting(found) && await pause()) {
         found = await page.evaluate(([r,v]) => window.__viewspecLift.findOption(r,v), [ref,value]);
       }
       if (found.state !== "found") {
+        if (found.state === "stale") throw new Error("choose: the control was replaced and not found again; observe again");
         if (found.state === "action") throw new Error(`choose: ${JSON.stringify(found.name)} is a ${found.kind} action, not a supported selection; inspect and use its explicit control`);
         if (found.state === "ambiguous") throw new Error(`choose: more than one option matches ${JSON.stringify(value)}: ${found.names.slice(0, 10).join(", ")}. No rollback was attempted`);
         if (found.state === "disabled") throw new Error(`choose: the option ${JSON.stringify(value)} is disabled`);
