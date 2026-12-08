@@ -272,10 +272,14 @@ def test_contributing_explains_grouped_security_updates_and_the_audit_fallback()
         seed for job in audit["jobs"].values() for seed in (job.get("strategy") or {}).get("matrix", {}).get("seed", [])
     }
 
-    # Every ecosystem groups its security updates, and the npm group spans the three seeds.
+    # Every ecosystem groups its security updates, and the npm group spans the three seeds and the
+    # browser bridge experiment, which is there for its runtime dependency ws.
     for ecosystem, update in updates.items():
         assert any(group.get("applies-to") == "security-updates" for group in update["groups"].values()), ecosystem
-    assert len(updates["npm"]["directories"]) == 3 and "all three seeds" in section
+    bridge = "/experiments/browser-agent-probe"
+    seeds = [directory for directory in updates["npm"]["directories"] if directory != bridge]
+    assert len(seeds) == 3 and "all three seeds" in section
+    assert bridge in updates["npm"]["directories"] and f"`{bridge.lstrip('/')}`" in section
     # The update-types ignores do not hold security updates back, so one can be a major, and an npm
     # one changes the shipped seeds, which a Security changelog bullet records.
     assert "semver-major" in section

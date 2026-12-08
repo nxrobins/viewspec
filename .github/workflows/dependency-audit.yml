@@ -20,6 +20,8 @@ jobs:
           - src/viewspec/host_verify_template
           - tests/react-tailwind-host
           - tests/react-app-dependencies
+          # Not a seed: the browser bridge experiment, for its runtime dependency ws.
+          - experiments/browser-agent-probe
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

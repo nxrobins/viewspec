@@ -253,15 +253,17 @@ Dependabot opens security pull requests only while Dependabot security updates a
 repository settings, and they do not follow the weekly schedule. Each ecosystem has a
 `security-updates` group, so one pull request carries all of an ecosystem's security fixes; the npm
 group covers all three seeds, so its pull request moves every seed that has the vulnerable package
-and the seeds keep matching. The `update-types` ignores do not apply to security updates, so a
+and the seeds keep matching. It also covers the browser bridge experiment
+(`experiments/browser-agent-probe`), whose runtime dependency `ws` relays page WebSockets; its
+Playwright is ignored by name and moves with the seeds. The `update-types` ignores do not apply to security updates, so a
 security pull request may be a semver-major update; review it as one (see "Major updates"). Land it
 like the grouped pull request of its ecosystem. For npm that means refreshing the goldens, and the
 changelog bullet goes under `### Security`.
 
 The packages ignored by name in `dependabot.yml` may get no security pull requests at all. Their
 Dependabot alerts, and the weekly `.github/workflows/dependency-audit.yml` run (`npm audit` of every
-seed at every level, `pip-audit` of the package with every extra), are the signal to bump them by
-hand.
+seed and of the browser bridge experiment at every level, `pip-audit` of the package with every
+extra), are the signal to bump them by hand.
 
 ### Major updates
 
