@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -557,11 +558,16 @@ def test_dependabot_updates_every_npm_seed_from_one_entry() -> None:
     npm = _dependabot_updates()["npm"]
 
     # One entry with `directories` lets its group update all three seeds in a single pull request,
-    # which keeps the pins the seeds must share identical.
+    # which keeps the pins the seeds must share identical. The browser bridge experiment shares the
+    # entry for its runtime dependencies (ws relays page sockets): its Playwright is a hand-bumped
+    # contract package, but a security fix for what it runs at runtime must reach it.
+    probe = BRIDGE_PROBE.relative_to(ROOT).as_posix()
     assert "directory" not in npm
     assert len(npm["directories"]) == len(set(npm["directories"]))
-    assert set(npm["directories"]) == {"/" + seed for seed in SEEDS}
-    assert all((ROOT / seed / "package-lock.json").is_file() for seed in SEEDS)
+    assert set(npm["directories"]) == {"/" + seed for seed in SEEDS} | {"/" + probe}
+    assert all((ROOT / folder / "package-lock.json").is_file() for folder in [*SEEDS, probe])
+    runtime = json.loads((BRIDGE_PROBE / "package.json").read_text(encoding="utf-8"))["dependencies"]
+    assert runtime and not set(runtime) & {rule["dependency-name"] for rule in npm["ignore"]}
     # Security updates need a group too. Without one, a fix for a package the seeds share opens one
     # pull request per seed, and each fails tests/test_react_dependency_seeds.py because it moves
     # a single seed. The test above checks that the group takes every security update.
