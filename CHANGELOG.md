@@ -115,6 +115,10 @@ All notable changes to ViewSpec are documented in this file. The format follows
 
 ### Changed
 
+- Dependabot now watches `experiments/browser-agent-probe`, so the browser bridge's runtime
+  dependency `ws`, which relays page WebSockets for the Rust backend, gets security updates and the
+  weekly minor and patch updates with the React seeds. Its Playwright stays a hand-bumped contract
+  package that moves with the seeds.
 - Browser form calls can prepare a form whose submit button is initially disabled, then wait
   within the call's readiness budget after blur and focus validation. Forms with multiple submit
   actions now require an explicit observed `submitter` instead of choosing the first enabled one.

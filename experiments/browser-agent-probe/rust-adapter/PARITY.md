@@ -124,10 +124,8 @@ pass 21, the JavaScript host/driver suite 19, and the non-browser Python suite
 passes. Three parallel copies of the bounded-response suite, three rounds, produced
 2 failures in 9 before the fix and none after.
 
-Open before a performance campaign:
-
-- `ws` is a runtime dependency of the bridge, and Dependabot does not watch
-  `experiments/browser-agent-probe`, so its security updates are by hand.
+Nothing listed above remains open before a performance campaign; the items closed since are
+recorded below. Dependabot now watches `experiments/browser-agent-probe` for `ws`.
 
 The blank-popup fix on `main` (nxrobins/viewspec#258) adds a browser-level tab guard to the
 shared bridge. The Rust driver now gives it a browser CDP session, so the guard intercepts every

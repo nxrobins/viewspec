@@ -67,11 +67,14 @@ updates:
   - package-ecosystem: "npm"
     # The three React dependency seeds must pin identical versions
     # (tests/test_react_dependency_seeds.py), so one entry covers all of them and its group
-    # updates them together in one pull request.
+    # updates them together in one pull request. The browser bridge experiment is here too for its
+    # runtime dependency ws, which handles page traffic; its Playwright is ignored below and moves
+    # by hand with the seeds.
     directories:
       - "/src/viewspec/host_verify_template"
       - "/tests/react-tailwind-host"
       - "/tests/react-app-dependencies"
+      - "/experiments/browser-agent-probe"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 2
