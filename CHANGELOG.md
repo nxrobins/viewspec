@@ -27,6 +27,13 @@ All notable changes to ViewSpec are documented in this file. The format follows
   build is installed. A Chrome that fails to start is started once more from a new profile, and
   the reason goes to stderr. A bridge session takes about 0.5 s longer to open its first page (805 ms
   against 305 ms, median of six on an Apple-silicon Mac).
+- In the browser bridge experiment, Chrome no longer asks Google's autofill service about each page
+  with a form. Chrome's autofill crowdsourcing, which the headless shell lacks, sent a request to
+  `content-autofill.googleapis.com` for every form it parsed (22 over the bounded-response suite).
+  The gate refused them in a session with an origin list; in an open session they reached Google.
+  `chrome_launch.js` now also turns off `AutofillServerCommunication`, the omnibox AI-mode
+  server checks and search preconnects, and the net log test also loads a page with a form in a
+  sealed session, where the attempt shows in the log even though the gate refuses it.
 - In the browser bridge experiment, a page with writes blocked could still post from a blank tab
   of its own: it called `window.open('')`, wrote a form into the tab and submitted it at once. The
   test server received the post in 9 of 30 runs, and `blocked_writes` stayed empty in all of
@@ -55,6 +62,14 @@ All notable changes to ViewSpec are documented in this file. The format follows
 
 ### Added
 
+- The browser bridge experiment has an opt-in Rust browser backend
+  (`VIEWSPEC_BROWSER_BACKEND=rust`, with `VIEWSPEC_CHROMIUM` set to a Chromium executable). A Rust
+  host owns Chromium's launch, profile and CDP transport, and the bridge's policy gate, privacy
+  projection and outcome contracts are unchanged. The host starts Chrome with the same switches
+  and profile settings as the Playwright backend (`chrome_launch.js`), and the tab guard runs on
+  both. It passes the same shared browser cases as the
+  Playwright backend, with no skips and no fallback to Playwright. Playwright stays the default;
+  `experiments/browser-agent-probe/rust-adapter/PARITY.md` lists what was checked.
 - The browser bridge has opt-in bounded replies with observation-qualified handles, focused
   owner views, receipt-only reads, and paged redacted result details. The complete MCP result
   budget covers schemas and evidence as well as text; blocked writes, partial application and
@@ -113,6 +128,12 @@ All notable changes to ViewSpec are documented in this file. The format follows
 
 ### Fixed
 
+- In the browser bridge experiment, a browser that reset a tunnel request (`CONNECT`) could stop the
+  bridge. Node's HTTP server removes its error listener from a tunnel's socket before handing it
+  over, and the gate added its own only after vetting the destination, so a reset during vetting or
+  after a refusal was an unhandled error. The bridge exited, and the agent's next call failed with
+  `bridge.js stopped`. The gate now listens first, and drops a connection it dialled for a browser
+  that has already gone.
 - The browser bridge's `choose` no longer reports "no option named" when the page replaces the
   control while it is searched, as a search field that becomes a combobox on focus does. It finds
   the new control and waits for its options; if it cannot, it says the control was replaced.
