@@ -6,17 +6,17 @@
   "dependencies": {
     "@chenglou/pretext": "0.0.8",
     "@tailwindcss/vite": "4.3.5",
-    "@vitejs/plugin-react": "6.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwindcss": "4.3.5",
-    "vite": "8.3.8"
+    "vite": "8.4.1"
   },
   "devDependencies": {
     "@chenglou/freerange": "0.0.1",
     "@playwright/test": "1.60.0",
-    "@types/node": "25.9.9",
-    "@types/react": "19.3.0",
+    "@types/node": "25.9.12",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "6.0.3"
   },
